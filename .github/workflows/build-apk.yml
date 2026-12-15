@@ -6,13 +6,14 @@ on:
     tags: [ 'v*' ]
   workflow_dispatch:
 
-# 允许使用默认 GITHUB_TOKEN 创建或更新 Release 资产
 permissions:
   contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
 
     steps:
       - name: Checkout repository
@@ -49,6 +50,7 @@ jobs:
         run: gradle assembleRelease --no-daemon
 
       - name: Rename Versioned APK
+        id: meta
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
           TAG="v${VERSION}"
@@ -56,15 +58,14 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
           echo "TAG=${TAG}" >> "$GITHUB_ENV"
-          echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
           echo "APK_PATH=dist/${APK_NAME}" >> "$GITHUB_ENV"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Publish APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # 同版本号重复构建时自动覆盖更新 APK，避免报已存在错误
             gh release upload "$TAG" "$APK_PATH" --clobber
           else
             gh release create "$TAG" "$APK_PATH" \
@@ -73,13 +74,24 @@ jobs:
               --notes "由 GitHub Actions 自动构建，点击下方 APK 即可直接下载安装（无需解压）。"
           fi
 
+  # 独立下游 Job 不加载签名 Secrets，防止仓库名与 KEY_ALIAS 同名时链接被打码为 ***
+  summary:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
       - name: Write Direct Download Link to Summary
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}"
+          APK_NAME="PcRemote-${TAG}.apk"
+          DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
+          RELEASE_URL="https://github.com/${REPO}/releases/tag/${TAG}"
           {
             echo "### 构建成功"
             echo ""
             echo "- **版本号**：\`${TAG}\`"
             echo "- **直接下载 APK（无需解压）**：[${APK_NAME}](${DOWNLOAD_URL})"
-            echo "- **Release 页面**：https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+            echo "- **Release 页面**：${RELEASE_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
