@@ -84,14 +84,20 @@ class MainActivity : Activity() {
         btnSleep = findViewById(R.id.btnSleep)
 
         updateControlButtons(lockEnabled = false, sleepEnabled = false)
-        renderIdlePrompt()
+        renderInitialState()
 
-        findViewById<Button>(R.id.btnSettings).setOnClickListener {
-            if (!isRequestInFlight) showConfigDialog()
-        }
+        findViewById<Button>(R.id.btnSettings).setOnClickListener { showConfigDialog() }
         btnRefresh.setOnClickListener { fetchStatus() }
         btnLock.setOnClickListener { confirmAndSendCommand("lock", "立即锁屏") }
         btnSleep.setOnClickListener { confirmAndSendCommand("sleep", "进入睡眠") }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 每次冷启动或从后台切回前台时自动刷新一次
+        if (getServerUrl().isNotEmpty() && getToken().isNotEmpty()) {
+            fetchStatus()
+        }
     }
 
     override fun onDestroy() {
@@ -104,12 +110,12 @@ class MainActivity : Activity() {
     private fun getServerUrl(): String = (prefs.getString("url", "") ?: "").trim().trimEnd('/')
     private fun getToken(): String = (prefs.getString("token", "") ?: "").trim()
 
-    private fun renderIdlePrompt() {
+    private fun renderInitialState() {
         if (getServerUrl().isNotEmpty() && getToken().isNotEmpty()) {
-            setBadge("手动模式", "#F1F5F9", "#475569")
-            tvStatusTitle.text = "点击下方刷新状态"
+            setBadge("查询中", "#F1F5F9", "#475569")
+            tvStatusTitle.text = "正在获取状态..."
             tvStatusTitle.setTextColor(Color.parseColor("#0F172A"))
-            tvStatusDetail.text = "按需手动查询，平时不占用后台电量"
+            tvStatusDetail.text = "正在连接中继服务查询电脑状态"
         } else {
             setBadge("待配置", "#F1F5F9", "#475569")
             tvStatusTitle.text = "未配置服务器"
@@ -166,17 +172,30 @@ class MainActivity : Activity() {
                     .putString("token", token)
                     .apply()
 
+                // 作废可能仍在进行的旧请求
+                requestSeq.incrementAndGet()
+                setBusyState(busy = false, refreshText = "刷新电脑状态")
                 lastLockEnabled = false
                 lastSleepEnabled = false
                 updateControlButtons(false, false)
-                renderIdlePrompt()
 
-                val tip = when {
-                    url.startsWith("http://", ignoreCase = true) -> "已保存，注意本应用仅允许 HTTPS 地址"
-                    token.isNotEmpty() && token.length < 32 -> "已保存，提示：服务端要求密钥至少 32 位"
-                    else -> "配置已保存，可点击刷新测试连接"
+                when {
+                    url.isEmpty() || token.isEmpty() -> {
+                        renderInitialState()
+                        Toast.makeText(this, "配置已清空", Toast.LENGTH_SHORT).show()
+                    }
+                    url.startsWith("http://", ignoreCase = true) -> {
+                        renderInitialState()
+                        Toast.makeText(this, "已保存，注意本应用仅允许 HTTPS 地址", Toast.LENGTH_LONG).show()
+                    }
+                    token.length < 32 -> {
+                        renderInitialState()
+                        Toast.makeText(this, "已保存，提示：服务端要求密钥至少 32 位", Toast.LENGTH_LONG).show()
+                    }
+                    else -> {
+                        fetchStatus()
+                    }
                 }
-                Toast.makeText(this, tip, Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("取消", null)
             .show()
@@ -370,7 +389,6 @@ class MainActivity : Activity() {
                     updateControlButtons(false, false)
                     Toast.makeText(this, "已发送【$label】指令，几秒后可点刷新确认", Toast.LENGTH_SHORT).show()
                 } else {
-                    // 发送失败时恢复之前的操作按钮状态，便于重试
                     updateControlButtons(lastLockEnabled, lastSleepEnabled)
                     val reason = if (result.code > 0) "HTTP ${result.code}" else (result.body ?: "网络错误")
                     Toast.makeText(this, "发送失败（$reason）", Toast.LENGTH_LONG).show()
