@@ -6,6 +6,10 @@ on:
     tags: [ 'v*' ]
   workflow_dispatch:
 
+# 允许使用默认 GITHUB_TOKEN 创建或更新 Release 资产
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -47,12 +51,35 @@ jobs:
       - name: Rename Versioned APK
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          TAG="v${VERSION}"
+          APK_NAME="PcRemote-${TAG}.apk"
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/PcRemote-v${VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
+          echo "APK_PATH=dist/${APK_NAME}" >> "$GITHUB_ENV"
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: PcRemote-APK
-          path: dist/*.apk
-          retention-days: 30
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # 同版本号重复构建时自动覆盖更新 APK，避免报已存在错误
+            gh release upload "$TAG" "$APK_PATH" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "PcRemote ${TAG}" \
+              --notes "由 GitHub Actions 自动构建，点击下方 APK 即可直接下载安装（无需解压）。"
+          fi
+
+      - name: Write Direct Download Link to Summary
+        run: |
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}"
+          {
+            echo "### 构建成功"
+            echo ""
+            echo "- **版本号**：\`${TAG}\`"
+            echo "- **直接下载 APK（无需解压）**：[${APK_NAME}](${DOWNLOAD_URL})"
+            echo "- **Release 页面**：https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"
