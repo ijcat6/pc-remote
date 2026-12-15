@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,6 +26,8 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
+    private lateinit var tvHostSubtitle: TextView
+    private lateinit var tvStatusBadge: TextView
     private lateinit var tvStatusTitle: TextView
     private lateinit var tvStatusDetail: TextView
     private lateinit var tvTodayTime: TextView
@@ -33,16 +36,19 @@ class MainActivity : Activity() {
     private lateinit var btnRefresh: Button
     private lateinit var btnLock: Button
     private lateinit var btnSleep: Button
-    private lateinit var btnHibernate: Button
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("pc_remote_cfg", Context.MODE_PRIVATE) }
 
+    private data class HttpResult(val code: Int, val body: String?, val retryAfter: String?)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        tvHostSubtitle = findViewById(R.id.tvHostSubtitle)
+        tvStatusBadge = findViewById(R.id.tvStatusBadge)
         tvStatusTitle = findViewById(R.id.tvStatusTitle)
         tvStatusDetail = findViewById(R.id.tvStatusDetail)
         tvTodayTime = findViewById(R.id.tvTodayTime)
@@ -51,15 +57,13 @@ class MainActivity : Activity() {
         btnRefresh = findViewById(R.id.btnRefresh)
         btnLock = findViewById(R.id.btnLock)
         btnSleep = findViewById(R.id.btnSleep)
-        btnHibernate = findViewById(R.id.btnHibernate)
 
-        setControlButtonsEnabled(false)
+        updateControlButtons(lockEnabled = false, sleepEnabled = false)
 
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showConfigDialog() }
         btnRefresh.setOnClickListener { fetchStatus() }
         btnLock.setOnClickListener { confirmAndSendCommand("lock", "立即锁屏") }
         btnSleep.setOnClickListener { confirmAndSendCommand("sleep", "进入睡眠") }
-        btnHibernate.setOnClickListener { confirmAndSendCommand("hibernate", "进入休眠") }
     }
 
     override fun onResume() {
@@ -80,7 +84,7 @@ class MainActivity : Activity() {
     private fun showConfigDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 12)
+            setPadding(52, 28, 52, 12)
         }
         val etUrl = EditText(this).apply {
             hint = "中继地址，如 https://pc.example.com"
@@ -118,17 +122,39 @@ class MainActivity : Activity() {
         }
 
         btnRefresh.isEnabled = false
+        btnRefresh.alpha = 0.6f
+        btnRefresh.text = "正在刷新..."
+
         executor.execute {
             val result = httpRequest("GET", "$url/api/mobile/status", token, null)
             mainHandler.post {
                 btnRefresh.isEnabled = true
-                if (result.first == 200 && result.second != null) {
-                    renderStatus(JSONObject(result.second!!))
-                } else {
-                    tvStatusTitle.text = "查询失败"
-                    tvStatusTitle.setTextColor(Color.parseColor("#DC2626"))
-                    tvStatusDetail.text = "HTTP ${result.first}：${result.second ?: "网络不可达"}"
-                    setControlButtonsEnabled(false)
+                btnRefresh.alpha = 1f
+                btnRefresh.text = "刷新电脑状态"
+
+                when {
+                    result.code == 200 && result.body != null -> {
+                        renderStatus(JSONObject(result.body))
+                    }
+                    result.code == 429 -> {
+                        setBadge("已限流", "#FEE2E2", "#B91C1C")
+                        tvStatusTitle.text = "鉴权失败过多"
+                        tvStatusTitle.setTextColor(Color.parseColor("#B91C1C"))
+                        val waitSec = result.retryAfter ?: "600"
+                        tvStatusDetail.text = "请核对密钥，约 ${waitSec} 秒后重试"
+                        updateControlButtons(false, false)
+                    }
+                    else -> {
+                        setBadge("连接异常", "#FEE2E2", "#B91C1C")
+                        tvStatusTitle.text = "查询失败"
+                        tvStatusTitle.setTextColor(Color.parseColor("#B91C1C"))
+                        tvStatusDetail.text = if (result.code == 401) {
+                            "访问密钥错误，请点击右上角重新配置"
+                        } else {
+                            "HTTP ${result.code}：${result.body ?: "网络不可达"}"
+                        }
+                        updateControlButtons(false, false)
+                    }
                 }
             }
         }
@@ -142,43 +168,54 @@ class MainActivity : Activity() {
         val pc = json.optJSONObject("pc_state")
         val ack = json.optJSONObject("last_ack")
 
-        val host = pc?.optString("hostname", "PC") ?: "PC"
-        val idleSec = pc?.optInt("idle_sec", 0) ?: 0
+        val host = pc?.optString("hostname", "")?.takeIf { it.isNotBlank() } ?: "我的电脑"
         val todaySec = pc?.optDouble("today_sec", 0.0) ?: 0.0
+        tvHostSubtitle.text = "目标主机：$host"
 
         when (effective) {
             "active" -> {
-                tvStatusTitle.text = "未锁屏（运行中）"
-                tvStatusTitle.setTextColor(Color.parseColor("#D97706"))
-                val idleText = if (idleSec >= 60) "键鼠已闲置 ${idleSec / 60} 分钟" else "刚刚有操作（闲置 ${idleSec} 秒）"
-                tvStatusDetail.text = "$host 当前处于解锁状态 · $idleText"
+                setBadge("在线 · 未锁屏", "#FEF3C7", "#B45309")
+                tvStatusTitle.text = "运行中（未锁屏）"
+                tvStatusTitle.setTextColor(Color.parseColor("#B45309"))
+                tvStatusDetail.text = "电脑当前处于解锁桌面状态"
             }
             "locked" -> {
-                tvStatusTitle.text = "已锁屏（安全）"
-                tvStatusTitle.setTextColor(Color.parseColor("#16A34A"))
-                tvStatusDetail.text = "$host 处于锁屏状态，仍在线待命"
+                setBadge("在线 · 已保护", "#DCFCE7", "#15803D")
+                tvStatusTitle.text = "已锁屏"
+                tvStatusTitle.setTextColor(Color.parseColor("#15803D"))
+                tvStatusDetail.text = "屏幕已锁定，可按需远程进入睡眠"
             }
             "sleeping" -> {
-                tvStatusTitle.text = "已睡眠 / 休眠"
-                tvStatusTitle.setTextColor(Color.parseColor("#2563EB"))
-                tvStatusDetail.text = "$host 已进入低功耗睡眠或休眠状态"
+                setBadge("低功耗待机", "#DBEAFE", "#1D4ED8")
+                tvStatusTitle.text = "已睡眠"
+                tvStatusTitle.setTextColor(Color.parseColor("#1D4ED8"))
+                tvStatusDetail.text = "电脑已进入睡眠状态，无需额外操作"
             }
             else -> {
+                setBadge("未在线", "#F1F5F9", "#475569")
                 tvStatusTitle.text = "已关机或离线"
-                tvStatusTitle.setTextColor(Color.parseColor("#6B7280"))
-                tvStatusDetail.text = "$host 已超过 ${secSince / 60} 分钟无心跳"
+                tvStatusTitle.setTextColor(Color.parseColor("#475569"))
+                tvStatusDetail.text = if (lastSeenUnix > 0) {
+                    "已超过 ${maxOf(1L, secSince / 60)} 分钟未收到心跳"
+                } else {
+                    "尚未收到该电脑的状态上报"
+                }
             }
         }
 
         val hours = (todaySec / 3600).toInt()
         val mins = ((todaySec % 3600) / 60).toInt()
-        tvTodayTime.text = "今日工作时长：${hours} 小时 ${String.format(Locale.US, "%02d", mins)} 分钟"
-
-        if (lastSeenUnix > 0) {
-            val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
-            tvLastSeen.text = "最后心跳：${fmt.format(Date(lastSeenUnix * 1000L))}（${secSince} 秒前）"
+        tvTodayTime.text = if (hours > 0) {
+            "${hours} 小时 ${String.format(Locale.US, "%02d", mins)} 分"
         } else {
-            tvLastSeen.text = "最后心跳：暂无记录"
+            "${mins} 分钟"
+        }
+
+        tvLastSeen.text = if (lastSeenUnix > 0) {
+            val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+            fmt.format(Date(lastSeenUnix * 1000L))
+        } else {
+            "暂无记录"
         }
 
         if (ack != null) {
@@ -186,23 +223,33 @@ class MainActivity : Activity() {
             val ackTime = fmt.format(Date(ack.optLong("ack_at", 0L) * 1000L))
             tvLastAck.text = "最近指令：[$ackTime] ${ack.optString("message")}"
         } else {
-            tvLastAck.text = "最近指令：无"
+            tvLastAck.text = "最近指令：暂无"
         }
 
-        btnLock.isEnabled = online && effective == "active"
-        btnSleep.isEnabled = online
-        btnHibernate.isEnabled = online
+        updateControlButtons(
+            lockEnabled = online && effective == "active",
+            sleepEnabled = online
+        )
     }
 
-    private fun setControlButtonsEnabled(enabled: Boolean) {
-        btnLock.isEnabled = enabled
-        btnSleep.isEnabled = enabled
-        btnHibernate.isEnabled = enabled
+    private fun setBadge(text: String, bgHex: String, textHex: String) {
+        tvStatusBadge.text = text
+        tvStatusBadge.setTextColor(Color.parseColor(textHex))
+        val bg = (tvStatusBadge.background.mutate() as? GradientDrawable)
+        bg?.setColor(Color.parseColor(bgHex))
+    }
+
+    private fun updateControlButtons(lockEnabled: Boolean, sleepEnabled: Boolean) {
+        btnLock.isEnabled = lockEnabled
+        btnLock.alpha = if (lockEnabled) 1f else 0.42f
+
+        btnSleep.isEnabled = sleepEnabled
+        btnSleep.alpha = if (sleepEnabled) 1f else 0.42f
     }
 
     private fun confirmAndSendCommand(action: String, label: String) {
         AlertDialog.Builder(this)
-            .setTitle("确认操作")
+            .setTitle("确认远程操作")
             .setMessage("确定要让电脑【$label】吗？")
             .setPositiveButton("确定") { _, _ -> sendCommand(action, label) }
             .setNegativeButton("取消", null)
@@ -212,25 +259,25 @@ class MainActivity : Activity() {
     private fun sendCommand(action: String, label: String) {
         val url = getServerUrl()
         val token = getToken()
-        setControlButtonsEnabled(false)
+        updateControlButtons(false, false)
 
         executor.execute {
             val body = JSONObject().put("action", action).toString()
             val result = httpRequest("POST", "$url/api/mobile/command", token, body)
             mainHandler.post {
-                if (result.first == 200) {
-                    Toast.makeText(this, "已发送【$label】指令，正在等待电脑确认...", Toast.LENGTH_SHORT).show()
+                if (result.code == 200) {
+                    Toast.makeText(this, "已发送【$label】，等待电脑确认...", Toast.LENGTH_SHORT).show()
                     mainHandler.postDelayed({ fetchStatus() }, 1500)
                     mainHandler.postDelayed({ fetchStatus() }, 4000)
                 } else {
-                    Toast.makeText(this, "发送失败 (HTTP ${result.first})", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "发送失败 (HTTP ${result.code})", Toast.LENGTH_LONG).show()
                     fetchStatus()
                 }
             }
         }
     }
 
-    private fun httpRequest(method: String, targetUrl: String, token: String, jsonBody: String?): Pair<Int, String?> {
+    private fun httpRequest(method: String, targetUrl: String, token: String, jsonBody: String?): HttpResult {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
@@ -245,13 +292,14 @@ class MainActivity : Activity() {
                 }
             }
             val code = conn.responseCode
+            val retryAfter = conn.getHeaderField("Retry-After")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.let {
                 BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
             }
-            Pair(code, text)
+            HttpResult(code, text, retryAfter)
         } catch (e: Exception) {
-            Pair(-1, e.message)
+            HttpResult(-1, e.message, null)
         } finally {
             conn?.disconnect()
         }
