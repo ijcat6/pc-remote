@@ -1,4 +1,4 @@
-package com.example.pcremote
+package com.github.pcremote
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -22,7 +22,9 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
 
@@ -37,7 +39,14 @@ class MainActivity : Activity() {
     private lateinit var btnLock: Button
     private lateinit var btnSleep: Button
 
-    private val executor = Executors.newSingleThreadExecutor()
+    // 核心线程数为 0：空闲 5 秒自动销毁线程，切后台零常驻线程
+    private val executor = ThreadPoolExecutor(
+        0,
+        1,
+        5L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue()
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("pc_remote_cfg", Context.MODE_PRIVATE) }
 
@@ -59,6 +68,7 @@ class MainActivity : Activity() {
         btnSleep = findViewById(R.id.btnSleep)
 
         updateControlButtons(lockEnabled = false, sleepEnabled = false)
+        renderIdlePrompt()
 
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showConfigDialog() }
         btnRefresh.setOnClickListener { fetchStatus() }
@@ -66,20 +76,34 @@ class MainActivity : Activity() {
         btnSleep.setOnClickListener { confirmAndSendCommand("sleep", "进入睡眠") }
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (getServerUrl().isNotEmpty() && getToken().isNotEmpty()) {
-            fetchStatus()
-        }
+    override fun onStop() {
+        super.onStop()
+        // 切后台立刻取消挂起的 UI 回调，避免无谓唤醒
+        mainHandler.removeCallbacksAndMessages(null)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
         executor.shutdownNow()
     }
 
     private fun getServerUrl(): String = (prefs.getString("url", "") ?: "").trim().trimEnd('/')
     private fun getToken(): String = (prefs.getString("token", "") ?: "").trim()
+
+    private fun renderIdlePrompt() {
+        if (getServerUrl().isNotEmpty() && getToken().isNotEmpty()) {
+            setBadge("手动模式", "#F1F5F9", "#475569")
+            tvStatusTitle.text = "点击下方刷新状态"
+            tvStatusTitle.setTextColor(Color.parseColor("#0F172A"))
+            tvStatusDetail.text = "按需手动查询，平时不占用后台电量"
+        } else {
+            setBadge("待配置", "#F1F5F9", "#475569")
+            tvStatusTitle.text = "未配置服务器"
+            tvStatusTitle.setTextColor(Color.parseColor("#0F172A"))
+            tvStatusDetail.text = "点击右上角配置中继地址与密钥"
+        }
+    }
 
     private fun showConfigDialog() {
         val layout = LinearLayout(this).apply {
@@ -107,7 +131,8 @@ class MainActivity : Activity() {
                     .putString("url", etUrl.text.toString().trim().trimEnd('/'))
                     .putString("token", etToken.text.toString().trim())
                     .apply()
-                fetchStatus()
+                renderIdlePrompt()
+                Toast.makeText(this, "配置已保存，可点击刷新测试连接", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("取消", null)
             .show()
@@ -128,6 +153,8 @@ class MainActivity : Activity() {
         executor.execute {
             val result = httpRequest("GET", "$url/api/mobile/status", token, null)
             mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+
                 btnRefresh.isEnabled = true
                 btnRefresh.alpha = 1f
                 btnRefresh.text = "刷新电脑状态"
@@ -265,13 +292,12 @@ class MainActivity : Activity() {
             val body = JSONObject().put("action", action).toString()
             val result = httpRequest("POST", "$url/api/mobile/command", token, body)
             mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+
                 if (result.code == 200) {
-                    Toast.makeText(this, "已发送【$label】，等待电脑确认...", Toast.LENGTH_SHORT).show()
-                    mainHandler.postDelayed({ fetchStatus() }, 1500)
-                    mainHandler.postDelayed({ fetchStatus() }, 4000)
+                    Toast.makeText(this, "已发送【$label】指令，几秒后可点刷新确认", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, "发送失败 (HTTP ${result.code})", Toast.LENGTH_LONG).show()
-                    fetchStatus()
                 }
             }
         }
@@ -284,7 +310,9 @@ class MainActivity : Activity() {
                 requestMethod = method
                 connectTimeout = 6000
                 readTimeout = 6000
+                useCaches = false
                 setRequestProperty("X-Auth-Token", token)
+                setRequestProperty("Connection", "close")
                 if (jsonBody != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
