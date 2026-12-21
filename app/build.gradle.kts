@@ -9,10 +9,11 @@ android {
 
     defaultConfig {
         applicationId = "com.github.pcremote"
-        minSdk = 26
+        minSdk = 33
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.1.0"
+        resourceConfigurations += listOf("zh", "en")
     }
 
     signingConfigs {
@@ -37,6 +38,12 @@ android {
             )
             signingConfig = signingConfigs.findByName("release")
                 ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    packaging {
+        dex {
+            useLegacyPackaging = true
         }
     }
 

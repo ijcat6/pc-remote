@@ -1,16 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F3F4F6"
+    android:background="#F4F6FA"
+    android:clipToPadding="false"
     android:fillViewport="true"
-    android:fitsSystemWindows="true">
+    android:overScrollMode="never">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="18dp">
+        android:paddingStart="20dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="24dp">
 
         <!-- 顶栏 -->
         <LinearLayout
@@ -18,7 +23,7 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingBottom="16dp">
+            android:paddingBottom="18dp">
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -29,9 +34,10 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="PC 远程控制"
+                    android:letterSpacing="0.01"
+                    android:text="PcRemote"
                     android:textColor="#0F172A"
-                    android:textSize="22sp"
+                    android:textSize="24sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -39,27 +45,30 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="实时确认电脑状态并远程锁控"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="尚未连接主机"
                     android:textColor="#64748B"
-                    android:textSize="12.5sp" />
+                    android:textSize="13sp" />
             </LinearLayout>
 
             <Button
                 android:id="@+id/btnSettings"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="38dp"
                 android:background="@drawable/bg_btn_ghost"
-                android:minWidth="64dp"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
+                android:minWidth="68dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
                 android:stateListAnimator="@null"
                 android:text="配置"
                 android:textAllCaps="false"
                 android:textColor="#334155"
-                android:textSize="13sp" />
+                android:textSize="13.5sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- 状态大卡片 -->
+        <!-- 状态主卡片 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -67,72 +76,93 @@
             android:orientation="vertical"
             android:padding="20dp">
 
-            <!-- 状态胶囊 -->
-            <TextView
-                android:id="@+id/tvStatusBadge"
-                android:layout_width="wrap_content"
+            <!-- 状态胶囊 + 同步时间 -->
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@drawable/bg_badge"
-                android:paddingStart="10dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="10dp"
-                android:paddingBottom="4dp"
-                android:text="待连接"
-                android:textColor="#475569"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-            <!-- 状态主标题 -->
+                <TextView
+                    android:id="@+id/tvStatusBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_badge"
+                    android:paddingStart="11dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="11dp"
+                    android:paddingBottom="4dp"
+                    android:text="待配置"
+                    android:textColor="#475569"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+
+                <TextView
+                    android:id="@+id/tvSyncTime"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="未同步"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- 核心状态标题与说明 -->
             <TextView
                 android:id="@+id/tvStatusTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="14dp"
                 android:text="未配置服务器"
                 android:textColor="#0F172A"
-                android:textSize="24sp"
+                android:textSize="26sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvStatusDetail"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="5dp"
+                android:lineSpacingExtra="2dp"
                 android:text="点击右上角配置中继地址与密钥"
                 android:textColor="#64748B"
                 android:textSize="13.5sp" />
 
-            <!-- 双列指标卡片：今日工时 + 最后心跳 -->
+            <!-- 指标双列 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
+                android:layout_marginTop="20dp"
                 android:orientation="horizontal">
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="8dp"
+                    android:layout_marginEnd="10dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_subcard"
                     android:orientation="vertical"
-                    android:padding="12dp">
+                    android:padding="13dp">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="今日工作时长"
                         android:textColor="#64748B"
-                        android:textSize="11.5sp" />
+                        android:textSize="12sp" />
 
                     <TextView
                         android:id="@+id/tvTodayTime"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
+                        android:layout_marginTop="5dp"
                         android:text="--"
                         android:textColor="#0F172A"
-                        android:textSize="15sp"
+                        android:textSize="16sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -142,60 +172,68 @@
                     android:layout_weight="1"
                     android:background="@drawable/bg_subcard"
                     android:orientation="vertical"
-                    android:padding="12dp">
+                    android:padding="13dp">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="最后心跳"
                         android:textColor="#64748B"
-                        android:textSize="11.5sp" />
+                        android:textSize="12sp" />
 
                     <TextView
                         android:id="@+id/tvLastSeen"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
+                        android:layout_marginTop="5dp"
                         android:text="--"
                         android:textColor="#0F172A"
-                        android:textSize="15sp"
+                        android:textSize="16sp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- 最近回执 -->
+            <!-- 分割线 + 最近回执 -->
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="16dp"
+                android:background="#F1F5F9" />
+
             <TextView
                 android:id="@+id/tvLastAck"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="12dp"
+                android:ellipsize="end"
+                android:maxLines="2"
                 android:text="最近指令：暂无"
                 android:textColor="#64748B"
                 android:textSize="12.5sp" />
         </LinearLayout>
 
-        <!-- 刷新状态按钮 -->
+        <!-- 刷新主按钮 -->
         <Button
             android:id="@+id/btnRefresh"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_marginTop="16dp"
+            android:layout_height="50dp"
+            android:layout_marginTop="18dp"
             android:background="@drawable/bg_btn_primary"
             android:stateListAnimator="@null"
             android:text="刷新电脑状态"
             android:textAllCaps="false"
             android:textColor="#FFFFFF"
-            android:textSize="15sp"
+            android:textSize="15.5sp"
             android:textStyle="bold" />
 
-        <!-- 远程操作区（仅保留锁屏与睡眠） -->
+        <!-- 远程控制操作区 -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="2dp"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="22dp"
             android:layout_marginBottom="10dp"
-            android:text="远程操作"
+            android:text="远程控制"
             android:textColor="#64748B"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -208,8 +246,8 @@
             <Button
                 android:id="@+id/btnLock"
                 android:layout_width="0dp"
-                android:layout_height="50dp"
-                android:layout_marginEnd="10dp"
+                android:layout_height="52dp"
+                android:layout_marginEnd="12dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_btn_lock"
                 android:stateListAnimator="@null"
@@ -222,7 +260,7 @@
             <Button
                 android:id="@+id/btnSleep"
                 android:layout_width="0dp"
-                android:layout_height="50dp"
+                android:layout_height="52dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_btn_sleep"
                 android:stateListAnimator="@null"

@@ -5,14 +5,20 @@ import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
+import android.view.View
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONException
@@ -20,22 +26,39 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 
 class MainActivity : Activity() {
 
+    private companion object {
+        const val PREFS_NAME = "pc_remote_cfg"
+        const val KEY_URL = "url"
+        const val KEY_TOKEN = "token"
+        const val MIN_TOKEN_LENGTH = 32
+        const val CONNECT_TIMEOUT_MS = 5000
+        const val READ_TIMEOUT_MS = 5000
+        const val MAX_BODY_BYTES = 16 * 1024
+        const val AUTO_REFRESH_COOLDOWN_MS = 15_000L
+
+        val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
+    }
+
     private lateinit var tvHostSubtitle: TextView
     private lateinit var tvStatusBadge: TextView
+    private lateinit var tvSyncTime: TextView
     private lateinit var tvStatusTitle: TextView
     private lateinit var tvStatusDetail: TextView
     private lateinit var tvTodayTime: TextView
@@ -45,7 +68,7 @@ class MainActivity : Activity() {
     private lateinit var btnLock: Button
     private lateinit var btnSleep: Button
 
-    // 核心线程数为 0：空闲 5 秒自动回收线程，切后台零常驻线程
+    // 核心线程为 0：空闲 5 秒自动回收线程，退入后台后零常驻线程
     private val executor = ThreadPoolExecutor(
         0,
         1,
@@ -54,26 +77,38 @@ class MainActivity : Activity() {
         LinkedBlockingQueue()
     )
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val prefs by lazy { getSharedPreferences("pc_remote_cfg", Context.MODE_PRIVATE) }
-    private val timeFmt by lazy { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     private val requestSeq = AtomicInteger(0)
+    private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+
+    private var activeDialog: AlertDialog? = null
     private var isRequestInFlight = false
     private var lastLockEnabled = false
     private var lastSleepEnabled = false
+    private var lastAutoRefreshElapsed = 0L
 
     private data class HttpResult(
         val code: Int,
         val body: String?,
-        val retryAfter: String?
+        val retryAfter: String?,
+        val elapsedMs: Long
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        val rootScroll = findViewById<ScrollView>(R.id.rootScroll)
+        rootScroll.setOnApplyWindowInsetsListener { view, insets ->
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
         tvHostSubtitle = findViewById(R.id.tvHostSubtitle)
         tvStatusBadge = findViewById(R.id.tvStatusBadge)
+        tvSyncTime = findViewById(R.id.tvSyncTime)
         tvStatusTitle = findViewById(R.id.tvStatusTitle)
         tvStatusDetail = findViewById(R.id.tvStatusDetail)
         tvTodayTime = findViewById(R.id.tvTodayTime)
@@ -87,48 +122,126 @@ class MainActivity : Activity() {
         renderInitialState()
 
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showConfigDialog() }
-        btnRefresh.setOnClickListener { fetchStatus() }
+        btnRefresh.setOnClickListener { fetchStatus(force = true) }
         btnLock.setOnClickListener { confirmAndSendCommand("lock", "立即锁屏") }
         btnSleep.setOnClickListener { confirmAndSendCommand("sleep", "进入睡眠") }
     }
 
     override fun onStart() {
         super.onStart()
-        // 每次冷启动或从后台切回前台时自动刷新一次
-        if (getServerUrl().isNotEmpty() && getToken().isNotEmpty()) {
-            fetchStatus()
+        val url = getServerUrl()
+        val token = getToken()
+        if (url.isEmpty() || token.isEmpty()) return
+
+        // 冷启动或超过 15 秒切回前台时自动刷新，避免反复亮屏造成无谓耗电
+        val now = SystemClock.elapsedRealtime()
+        if (lastAutoRefreshElapsed == 0L || now - lastAutoRefreshElapsed >= AUTO_REFRESH_COOLDOWN_MS) {
+            fetchStatus(force = false)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 切后台立刻中止在途网络请求并复原界面，防止后台挂起超时耗电
+        if (isRequestInFlight) {
+            cancelActiveRequest()
+            setBusyState(busy = false, refreshText = "刷新电脑状态")
+            updateControlButtons(lastLockEnabled, lastSleepEnabled)
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        requestSeq.incrementAndGet()
+        dismissActiveDialog()
+        cancelActiveRequest()
         mainHandler.removeCallbacksAndMessages(null)
         executor.shutdownNow()
     }
 
-    private fun getServerUrl(): String = (prefs.getString("url", "") ?: "").trim().trimEnd('/')
-    private fun getToken(): String = (prefs.getString("token", "") ?: "").trim()
+    private fun getServerUrl(): String = (prefs.getString(KEY_URL, "") ?: "").trim().trimEnd('/')
+    private fun getToken(): String = (prefs.getString(KEY_TOKEN, "") ?: "").trim()
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun dismissActiveDialog() {
+        activeDialog?.takeIf { it.isShowing }?.dismiss()
+        activeDialog = null
+    }
+
+    private fun cancelActiveRequest() {
+        requestSeq.incrementAndGet()
+        val conn = activeConnection.getAndSet(null) ?: return
+        Thread { runCatching { conn.disconnect() } }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun normalizeUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+    }
+
+    private fun validateConfig(url: String, token: String): String? {
+        if (url.isEmpty()) return "请输入中继服务器地址"
+        if (!url.startsWith("https://", ignoreCase = true)) return "仅支持 HTTPS 安全地址"
+        if (token.isEmpty()) return "请输入访问密钥 (RELAY_TOKEN)"
+        if (token.length < MIN_TOKEN_LENGTH) return "密钥长度至少需要 $MIN_TOKEN_LENGTH 位"
+        return null
+    }
+
+    private fun formatEpochTime(epochSec: Long): String {
+        return Instant.ofEpochSecond(epochSec)
+            .atZone(ZoneId.systemDefault())
+            .format(TIME_FORMATTER)
+    }
+
+    private fun currentTimeText(): String {
+        return Instant.now()
+            .atZone(ZoneId.systemDefault())
+            .format(TIME_FORMATTER)
+    }
 
     private fun renderInitialState() {
         if (getServerUrl().isNotEmpty() && getToken().isNotEmpty()) {
-            setBadge("查询中", "#F1F5F9", "#475569")
+            setBadge("准备就绪", "#F1F5F9", "#475569")
             tvStatusTitle.text = "正在获取状态..."
             tvStatusTitle.setTextColor(Color.parseColor("#0F172A"))
             tvStatusDetail.text = "正在连接中继服务查询电脑状态"
         } else {
             setBadge("待配置", "#F1F5F9", "#475569")
+            tvHostSubtitle.text = "尚未连接主机"
+            tvSyncTime.text = "未同步"
             tvStatusTitle.text = "未配置服务器"
             tvStatusTitle.setTextColor(Color.parseColor("#0F172A"))
             tvStatusDetail.text = "点击右上角配置中继地址与密钥"
+            tvTodayTime.text = "--"
+            tvLastSeen.text = "--"
+            tvLastAck.text = "最近指令：暂无"
         }
     }
 
     private fun showConfigDialog() {
+        dismissActiveDialog()
+
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(52, 28, 52, 12)
+            setPadding(dp(22), dp(14), dp(22), dp(6))
         }
+
         val etUrl = EditText(this).apply {
             hint = "中继地址，如 https://pc.example.com"
             setText(getServerUrl())
@@ -136,7 +249,7 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_TEXT_VARIATION_URI
         }
         val etToken = EditText(this).apply {
-            hint = "访问密钥 (RELAY_TOKEN)"
+            hint = "访问密钥 (至少 32 位)"
             setText(getToken())
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -152,62 +265,194 @@ class MainActivity : Activity() {
                 etToken.setSelection(etToken.text.length)
             }
         }
+        val tvTestResult = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 13f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#F1F5F9"))
+            }
+        }
+
         layout.addView(etUrl)
         layout.addView(etToken)
         layout.addView(cbShowToken)
+        layout.addView(tvTestResult)
 
-        AlertDialog.Builder(this)
+        fun showTestFeedback(text: String, bgHex: String, textHex: String) {
+            tvTestResult.visibility = View.VISIBLE
+            tvTestResult.text = text
+            tvTestResult.setTextColor(Color.parseColor(textHex))
+            (tvTestResult.background as? GradientDrawable)?.setColor(Color.parseColor(bgHex))
+        }
+
+        val dialog = AlertDialog.Builder(this)
             .setTitle("服务器配置")
             .setView(layout)
-            .setPositiveButton("保存") { _, _ ->
-                var url = etUrl.text.toString().trim().trimEnd('/')
-                val token = etToken.text.toString().trim()
+            .setNeutralButton("测试连接", null)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存", null)
+            .create()
 
-                if (url.isNotEmpty() && !url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
-                    url = "https://$url"
+        var isTesting = false
+
+        dialog.setOnShowListener {
+            val btnTest = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            val btnSave = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+
+            btnTest.setOnClickListener {
+                if (isTesting) return@setOnClickListener
+
+                val url = normalizeUrl(etUrl.text.toString())
+                val token = etToken.text.toString().trim()
+                if (url != etUrl.text.toString().trim()) {
+                    etUrl.setText(url)
                 }
 
-                prefs.edit()
-                    .putString("url", url)
-                    .putString("token", token)
-                    .apply()
+                val err = validateConfig(url, token)
+                if (err != null) {
+                    showTestFeedback("✗ $err", "#FEE2E2", "#B91C1C")
+                    return@setOnClickListener
+                }
+                if (!isNetworkAvailable()) {
+                    showTestFeedback("✗ 当前无可用网络连接", "#FEE2E2", "#B91C1C")
+                    return@setOnClickListener
+                }
 
-                // 作废可能仍在进行的旧请求
-                requestSeq.incrementAndGet()
-                setBusyState(busy = false, refreshText = "刷新电脑状态")
-                lastLockEnabled = false
-                lastSleepEnabled = false
-                updateControlButtons(false, false)
+                isTesting = true
+                btnTest.isEnabled = false
+                btnSave.isEnabled = false
+                btnTest.text = "测试中..."
+                showTestFeedback("正在连接 $url ...", "#F1F5F9", "#475569")
 
-                when {
-                    url.isEmpty() || token.isEmpty() -> {
-                        renderInitialState()
-                        Toast.makeText(this, "配置已清空", Toast.LENGTH_SHORT).show()
-                    }
-                    url.startsWith("http://", ignoreCase = true) -> {
-                        renderInitialState()
-                        Toast.makeText(this, "已保存，注意本应用仅允许 HTTPS 地址", Toast.LENGTH_LONG).show()
-                    }
-                    token.length < 32 -> {
-                        renderInitialState()
-                        Toast.makeText(this, "已保存，提示：服务端要求密钥至少 32 位", Toast.LENGTH_LONG).show()
-                    }
-                    else -> {
-                        fetchStatus()
+                cancelActiveRequest()
+                val seq = requestSeq.incrementAndGet()
+
+                executor.execute {
+                    val result = httpRequest("GET", "$url/api/mobile/status", token, null)
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed || !dialog.isShowing || seq != requestSeq.get()) {
+                            return@post
+                        }
+
+                        isTesting = false
+                        btnTest.isEnabled = true
+                        btnSave.isEnabled = true
+                        btnTest.text = "测试连接"
+
+                        when {
+                            result.code == 200 && result.body != null -> {
+                                try {
+                                    val json = JSONObject(result.body)
+                                    val pc = json.optJSONObject("pc_state")
+                                    val host = pc?.optString("hostname", "")?.takeIf { it.isNotBlank() } ?: "未上报主机"
+                                    val statusLabel = when (json.optString("effective_status", "offline")) {
+                                        "active" -> "运行中（未锁屏）"
+                                        "locked" -> "已锁屏"
+                                        "sleeping" -> "已睡眠"
+                                        else -> "离线"
+                                    }
+                                    showTestFeedback(
+                                        "✓ 连接成功（${result.elapsedMs}ms）\n主机：$host · 状态：$statusLabel",
+                                        "#DCFCE7",
+                                        "#15803D"
+                                    )
+                                } catch (_: JSONException) {
+                                    showTestFeedback("✗ 服务端返回非标准 JSON，请核对路径", "#FEE2E2", "#B91C1C")
+                                }
+                            }
+                            result.code == 401 -> {
+                                showTestFeedback("✗ 密钥错误（HTTP 401），请核对 RELAY_TOKEN", "#FEE2E2", "#B91C1C")
+                            }
+                            result.code == 429 -> {
+                                val waitSec = result.retryAfter ?: "600"
+                                showTestFeedback("✗ 鉴权失败次数过多已限流，请约 ${waitSec} 秒后重试", "#FEE2E2", "#B91C1C")
+                            }
+                            result.code in 300..399 -> {
+                                showTestFeedback("✗ 地址触发重定向（HTTP ${result.code}），请检查域名", "#FEE2E2", "#B91C1C")
+                            }
+                            else -> {
+                                val detail = if (result.code > 0) "HTTP ${result.code}" else (result.body ?: "网络不可达")
+                                showTestFeedback("✗ 连接失败：$detail", "#FEE2E2", "#B91C1C")
+                            }
+                        }
                     }
                 }
             }
-            .setNegativeButton("取消", null)
-            .show()
+
+            btnSave.setOnClickListener {
+                val url = normalizeUrl(etUrl.text.toString())
+                val token = etToken.text.toString().trim()
+
+                // 允许两项同时留空以清空配置
+                if (url.isNotEmpty() || token.isNotEmpty()) {
+                    val err = validateConfig(url, token)
+                    if (err != null) {
+                        showTestFeedback("✗ $err", "#FEE2E2", "#B91C1C")
+                        return@setOnClickListener
+                    }
+                }
+
+                prefs.edit()
+                    .putString(KEY_URL, url)
+                    .putString(KEY_TOKEN, token)
+                    .apply()
+
+                cancelActiveRequest()
+                setBusyState(busy = false, refreshText = "刷新电脑状态")
+                lastLockEnabled = false
+                lastSleepEnabled = false
+                lastAutoRefreshElapsed = 0L
+                updateControlButtons(false, false)
+
+                dialog.dismiss()
+                if (url.isEmpty()) {
+                    renderInitialState()
+                    Toast.makeText(this, "配置已清空", Toast.LENGTH_SHORT).show()
+                } else {
+                    fetchStatus(force = true)
+                }
+            }
+        }
+
+        dialog.setOnDismissListener {
+            if (isTesting) {
+                cancelActiveRequest()
+            }
+            if (activeDialog === dialog) {
+                activeDialog = null
+            }
+        }
+
+        activeDialog = dialog
+        dialog.show()
     }
 
-    private fun fetchStatus() {
+    private fun fetchStatus(force: Boolean) {
         if (isRequestInFlight) return
 
         val url = getServerUrl()
         val token = getToken()
         if (url.isEmpty() || token.isEmpty()) {
-            showConfigDialog()
+            if (force) showConfigDialog()
+            return
+        }
+
+        val err = validateConfig(url, token)
+        if (err != null) {
+            renderError("配置异常", "配置无效", err)
+            return
+        }
+
+        if (!isNetworkAvailable()) {
+            renderError("无网络", "当前离线", "请检查手机 Wi-Fi 或移动数据连接")
             return
         }
 
@@ -220,6 +465,7 @@ class MainActivity : Activity() {
                 if (isFinishing || isDestroyed || seq != requestSeq.get()) return@post
 
                 setBusyState(busy = false, refreshText = "刷新电脑状态")
+                lastAutoRefreshElapsed = SystemClock.elapsedRealtime()
 
                 when {
                     result.code == 200 && result.body != null -> {
@@ -240,11 +486,7 @@ class MainActivity : Activity() {
                         renderError("地址异常", "发生重定向 (${result.code})", "请确认填写了正确的 HTTPS 域名")
                     }
                     else -> {
-                        val detail = if (result.code > 0) {
-                            "HTTP ${result.code}"
-                        } else {
-                            result.body ?: "网络不可达"
-                        }
+                        val detail = if (result.code > 0) "HTTP ${result.code}" else (result.body ?: "网络不可达")
                         renderError("连接异常", "查询失败", detail)
                     }
                 }
@@ -254,6 +496,7 @@ class MainActivity : Activity() {
 
     private fun renderError(badge: String, title: String, detail: String) {
         setBadge(badge, "#FEE2E2", "#B91C1C")
+        tvSyncTime.text = "失败于 ${currentTimeText()}"
         tvStatusTitle.text = title
         tvStatusTitle.setTextColor(Color.parseColor("#B91C1C"))
         tvStatusDetail.text = detail
@@ -273,6 +516,7 @@ class MainActivity : Activity() {
         val host = pc?.optString("hostname", "")?.takeIf { it.isNotBlank() } ?: "我的电脑"
         val todaySec = pc?.optDouble("today_sec", 0.0)?.coerceAtLeast(0.0) ?: 0.0
         tvHostSubtitle.text = "目标主机：$host"
+        tvSyncTime.text = "更新于 ${currentTimeText()}"
 
         when (effective) {
             "active" -> {
@@ -313,15 +557,13 @@ class MainActivity : Activity() {
             "${mins} 分钟"
         }
 
-        tvLastSeen.text = if (lastSeenUnix > 0) {
-            timeFmt.format(Date(lastSeenUnix * 1000L))
-        } else {
-            "暂无记录"
-        }
+        tvLastSeen.text = if (lastSeenUnix > 0) formatEpochTime(lastSeenUnix) else "暂无记录"
 
         if (ack != null) {
-            val ackTime = timeFmt.format(Date(ack.optLong("ack_at", 0L) * 1000L))
-            tvLastAck.text = "最近指令：[$ackTime] ${ack.optString("message")}"
+            val ackUnix = ack.optLong("ack_at", 0L)
+            val ackTime = if (ackUnix > 0) formatEpochTime(ackUnix) else "--:--:--"
+            val msg = ack.optString("message", "").ifBlank { "已执行" }
+            tvLastAck.text = "最近指令：[$ackTime] $msg"
         } else {
             tvLastAck.text = "最近指令：暂无"
         }
@@ -334,8 +576,7 @@ class MainActivity : Activity() {
     private fun setBadge(text: String, bgHex: String, textHex: String) {
         tvStatusBadge.text = text
         tvStatusBadge.setTextColor(Color.parseColor(textHex))
-        val bg = tvStatusBadge.background.mutate() as? GradientDrawable
-        bg?.setColor(Color.parseColor(bgHex))
+        (tvStatusBadge.background.mutate() as? GradientDrawable)?.setColor(Color.parseColor(bgHex))
     }
 
     private fun setBusyState(busy: Boolean, refreshText: String) {
@@ -358,19 +599,32 @@ class MainActivity : Activity() {
 
     private fun confirmAndSendCommand(action: String, label: String) {
         if (isRequestInFlight) return
+        dismissActiveDialog()
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("确认远程操作")
             .setMessage("确定要让电脑【$label】吗？")
             .setPositiveButton("确定") { _, _ -> sendCommand(action, label) }
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+        }
+
+        activeDialog = dialog
+        dialog.show()
     }
 
     private fun sendCommand(action: String, label: String) {
         val url = getServerUrl()
         val token = getToken()
-        if (url.isEmpty() || token.isEmpty()) return
+        if (validateConfig(url, token) != null) return
+
+        if (!isNetworkAvailable()) {
+            Toast.makeText(this, "当前无可用网络连接", Toast.LENGTH_SHORT).show()
+            return
+        }
 
         val seq = requestSeq.incrementAndGet()
         setBusyState(busy = true, refreshText = "正在发送指令...")
@@ -398,14 +652,15 @@ class MainActivity : Activity() {
     }
 
     private fun httpRequest(method: String, targetUrl: String, token: String, jsonBody: String?): HttpResult {
+        val startMs = SystemClock.elapsedRealtime()
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = 6000
-                readTimeout = 6000
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 useCaches = false
-                instanceFollowRedirects = false // 禁止重定向，防 X-Auth-Token 泄露
+                instanceFollowRedirects = false
                 setRequestProperty("X-Auth-Token", token)
                 setRequestProperty("Connection", "close")
                 if (jsonBody != null) {
@@ -414,21 +669,26 @@ class MainActivity : Activity() {
                     outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
                 }
             }
+            activeConnection.set(conn)
+
             val code = conn.responseCode
             val retryAfter = conn.getHeaderField("Retry-After")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.use { readLimitedText(it, 16384) }
-            HttpResult(code, text, retryAfter)
+            val text = stream?.use { readLimitedText(it, MAX_BODY_BYTES) }
+            HttpResult(code, text, retryAfter, SystemClock.elapsedRealtime() - startMs)
+        } catch (_: MalformedURLException) {
+            HttpResult(-1, "中继地址格式不正确", null, SystemClock.elapsedRealtime() - startMs)
         } catch (_: UnknownHostException) {
-            HttpResult(-1, "无法解析服务器域名，请检查网络", null)
+            HttpResult(-1, "无法解析服务器域名，请检查网络", null, SystemClock.elapsedRealtime() - startMs)
         } catch (_: SocketTimeoutException) {
-            HttpResult(-1, "连接服务器超时，请稍后重试", null)
+            HttpResult(-1, "连接服务器超时，请稍后重试", null, SystemClock.elapsedRealtime() - startMs)
         } catch (_: SSLException) {
-            HttpResult(-1, "HTTPS 证书校验失败", null)
+            HttpResult(-1, "HTTPS 证书校验失败", null, SystemClock.elapsedRealtime() - startMs)
         } catch (e: Exception) {
-            HttpResult(-1, e.message ?: "请求异常", null)
+            HttpResult(-1, e.message ?: "请求异常", null, SystemClock.elapsedRealtime() - startMs)
         } finally {
-            conn?.disconnect()
+            activeConnection.compareAndSet(conn, null)
+            runCatching { conn?.disconnect() }
         }
     }
 
