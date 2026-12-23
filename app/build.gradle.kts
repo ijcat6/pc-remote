@@ -11,8 +11,8 @@ android {
         applicationId = "com.github.pcremote"
         minSdk = 33
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.1.0"
+        versionCode = 8
+        versionName = "2.0.1"
         resourceConfigurations += listOf("zh", "en")
     }
 
@@ -41,9 +41,23 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = false
+        resValues = false
+    }
+
     packaging {
         dex {
             useLegacyPackaging = true
+        }
+        resources {
+            excludes += listOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "kotlin/**",
+                "DebugProbesKt.bin"
+            )
         }
     }
 
@@ -57,5 +71,5 @@ android {
 }
 
 dependencies {
-    // 零第三方依赖，仅使用 Android Framework 与 Kotlin 标准库
+    // 零第三方依赖，仅使用 Android 13+ Framework 与 Kotlin 标准库
 }

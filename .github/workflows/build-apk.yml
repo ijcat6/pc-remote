@@ -74,7 +74,7 @@ jobs:
               --notes "由 GitHub Actions 自动构建，点击下方 APK 即可直接下载安装（无需解压）。"
           fi
 
-  # 独立下游 Job 不加载签名 Secrets，防止仓库名与 KEY_ALIAS 同名时链接被打码为 ***
+  # 独立下游 Job 不加载签名 Secrets，避免仓库名与 KEY_ALIAS 同名时链接被打码
   summary:
     needs: build
     runs-on: ubuntu-latest

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_page">#0B1120</color>
+    <color name="bg_card">#131C31</color>
+    <color name="bg_subcard">#1B263B</color>
+    <color name="bg_input">#1B263B</color>
+    <color name="border_card">#24324A</color>
+    <color name="border_subtle">#1E293B</color>
+    <color name="divider">#24324A</color>
+
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+
+    <color name="btn_primary">#3B82F6</color>
+    <color name="btn_lock">#D97706</color>
+    <color name="btn_sleep">#334155</color>
+    <color name="btn_ghost_bg">#131C31</color>
+    <color name="btn_ghost_text">#CBD5E1</color>
+    <color name="ripple_light">#33FFFFFF</color>
+    <color name="ripple_ghost">#263B82F6</color>
+
+    <color name="status_active_bg">#3B2606</color>
+    <color name="status_active_fg">#FBBF24</color>
+
+    <color name="status_locked_bg">#0A2E1D</color>
+    <color name="status_locked_fg">#4ADE80</color>
+
+    <color name="status_sleeping_bg">#11264A</color>
+    <color name="status_sleeping_fg">#60A5FA</color>
+
+    <color name="status_offline_bg">#1E293B</color>
+    <color name="status_offline_fg">#94A3B8</color>
+
+    <color name="status_error_bg">#3B1219</color>
+    <color name="status_error_fg">#F87171</color>
+</resources>
