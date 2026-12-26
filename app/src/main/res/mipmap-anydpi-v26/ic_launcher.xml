@@ -1,44 +1,79 @@
 <?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+
     <background>
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="315"
-                android:endColor="#DBEAFE"
-                android:startColor="#F0F9FF"
-                android:type="linear" />
-        </shape>
+        <aapt:attr name="android:drawable">
+            <shape android:shape="rectangle">
+                <gradient
+                    android:angle="315"
+                    android:endColor="#DBEAFE"
+                    android:startColor="#F0F9FF"
+                    android:type="linear" />
+            </shape>
+        </aapt:attr>
     </background>
+
     <foreground>
-        <vector
-            android:width="108dp"
-            android:height="108dp"
-            android:viewportWidth="108"
-            android:viewportHeight="108">
+        <aapt:attr name="android:drawable">
+            <vector
+                android:width="108dp"
+                android:height="108dp"
+                android:viewportWidth="108"
+                android:viewportHeight="108">
 
-            <path
-                android:pathData="M36,34.5 Q54,22.5 72,34.5"
-                android:strokeColor="#38BDF8"
-                android:strokeLineCap="round"
-                android:strokeWidth="4.8" />
+                <path
+                    android:pathData="M36,34.5 Q54,22.5 72,34.5"
+                    android:strokeColor="#38BDF8"
+                    android:strokeLineCap="round"
+                    android:strokeWidth="4.8" />
 
-            <path
-                android:pathData="M42.5,42.5 Q54,34.5 65.5,42.5"
-                android:strokeColor="#2563EB"
-                android:strokeLineCap="round"
-                android:strokeWidth="4.8" />
+                <path
+                    android:pathData="M42.5,42.5 Q54,34.5 65.5,42.5"
+                    android:strokeColor="#2563EB"
+                    android:strokeLineCap="round"
+                    android:strokeWidth="4.8" />
 
-            <path
-                android:fillColor="#1E293B"
-                android:pathData="M48.5,48 H59.5 A8.5,8.5 0 0,1 68,56.5 V69 A14,14 0 0,1 40,69 V56.5 A8.5,8.5 0 0,1 48.5,48 Z" />
+                <path
+                    android:fillColor="#1E293B"
+                    android:pathData="M48.5,48 H59.5 A8.5,8.5 0 0,1 68,56.5 V69 A14,14 0 0,1 40,69 V56.5 A8.5,8.5 0 0,1 48.5,48 Z" />
 
-            <path
-                android:fillColor="#F59E0B"
-                android:pathData="M54,55.3 A4.2,4.2 0 1,0 54,63.7 A4.2,4.2 0 1,0 54,55.3 Z" />
+                <path
+                    android:fillColor="#F59E0B"
+                    android:pathData="M54,55.3 A4.2,4.2 0 1,0 54,63.7 A4.2,4.2 0 1,0 54,55.3 Z" />
 
-            <path
-                android:fillColor="#38BDF8"
-                android:pathData="M54,67.3 A4.2,4.2 0 1,0 54,75.7 A4.2,4.2 0 1,0 54,67.3 Z" />
-        </vector>
+                <path
+                    android:fillColor="#38BDF8"
+                    android:pathData="M54,67.3 A4.2,4.2 0 1,0 54,75.7 A4.2,4.2 0 1,0 54,67.3 Z" />
+            </vector>
+        </aapt:attr>
     </foreground>
+
+    <monochrome>
+        <aapt:attr name="android:drawable">
+            <vector
+                android:width="108dp"
+                android:height="108dp"
+                android:viewportWidth="108"
+                android:viewportHeight="108">
+
+                <path
+                    android:pathData="M36,34.5 Q54,22.5 72,34.5"
+                    android:strokeColor="#000000"
+                    android:strokeLineCap="round"
+                    android:strokeWidth="4.8" />
+
+                <path
+                    android:pathData="M42.5,42.5 Q54,34.5 65.5,42.5"
+                    android:strokeColor="#000000"
+                    android:strokeLineCap="round"
+                    android:strokeWidth="4.8" />
+
+                <path
+                    android:fillColor="#000000"
+                    android:fillType="evenOdd"
+                    android:pathData="M48.5,48 H59.5 A8.5,8.5 0 0,1 68,56.5 V69 A14,14 0 0,1 40,69 V56.5 A8.5,8.5 0 0,1 48.5,48 Z M54,55.3 A4.2,4.2 0 1,0 54,63.7 A4.2,4.2 0 1,0 54,55.3 Z M54,67.3 A4.2,4.2 0 1,0 54,75.7 A4.2,4.2 0 1,0 54,67.3 Z" />
+            </vector>
+        </aapt:attr>
+    </monochrome>
 </adaptive-icon>
